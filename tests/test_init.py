@@ -3,6 +3,7 @@
 import pytest
 from unittest.mock import patch
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from custom_components.hikvision_next.const import DOMAIN
 from custom_components.hikvision_next.hikvision_device import HikvisionDevice
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -39,6 +40,45 @@ async def test_basic_init(hass: HomeAssistant, init_integration: MockConfigEntry
     device: HikvisionDevice = entry.runtime_data
     assert device.host == TEST_CONFIG["host"]
     assert init_integration.title in device.device_info.model
+
+
+@pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2", "iDS-7204HUHI-M1"], indirect=True)
+async def test_nvr_cameras_linked_with_via_device_id(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
+    """Test NVR camera devices link to the NVR without the deprecated via_device."""
+
+    entry = init_integration
+    device: HikvisionDevice = entry.runtime_data
+    device_registry = dr.async_get(hass)
+
+    nvr_device = device_registry.async_get(device.nvr_device_id)
+    assert nvr_device
+    assert (DOMAIN, device.device_info.serial_no) in nvr_device.identifiers
+
+    camera_devices = [d for d in dr.async_entries_for_config_entry(device_registry, entry.entry_id) if d.id != nvr_device.id]
+    assert camera_devices
+    for camera_device in camera_devices:
+        assert camera_device.via_device_id == nvr_device.id
+
+    assert_no_deprecated_via_device(device)
+
+
+@pytest.mark.parametrize("init_integration", ["DS-2CD2386G2-IU"], indirect=True)
+async def test_standalone_camera_not_linked(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
+    """Test a standalone IP camera has no via device."""
+
+    device_registry = dr.async_get(hass)
+    for camera_device in dr.async_entries_for_config_entry(device_registry, init_integration.entry_id):
+        assert camera_device.via_device_id is None
+
+    assert_no_deprecated_via_device(init_integration.runtime_data)
+
+
+def assert_no_deprecated_via_device(device: HikvisionDevice) -> None:
+    """Assert no camera DeviceInfo sets via_device, which HA 2026.9+ rejects even when None."""
+    for camera in device.cameras:
+        info = device.hass_device_info(camera.id)
+        fields = info.as_dict() if hasattr(info, "as_dict") else info
+        assert "via_device" not in fields
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)

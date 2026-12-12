@@ -35,6 +35,10 @@ from .isapi.const import EVENT_IO
 
 _LOGGER = logging.getLogger(__name__)
 
+# HA 2026.8 added `via_device_id`; 2026.9 deprecated `via_device` and raises on it for
+# entities added outside the integration's call stack. Keep `via_device` for older cores.
+SUPPORTS_VIA_DEVICE_ID = "via_device_id" in getattr(DeviceInfo, "__annotations__", {})
+
 
 class HikvisionDevice(ISAPIClient):
     """Hikvision device for Home Assistant integration."""
@@ -50,6 +54,7 @@ class HikvisionDevice(ISAPIClient):
         config = entry.data if entry else data
         self.entry = entry
         self.hass = hass
+        self.nvr_device_id: str | None = None  # device registry id of the NVR, set on setup
         self.auth_token_expired = False
         self.control_alarm_server_host = config[CONF_SET_ALARM_SERVER]
         self.alarm_server_host = config[CONF_ALARM_SERVER_HOST]
@@ -111,8 +116,21 @@ class HikvisionDevice(ISAPIClient):
                 model=camera_info.model,
                 name=camera_info.name,
                 sw_version=camera_info.firmware if is_ip_camera else "Unknown",
-                via_device=(DOMAIN, self.device_info.serial_no) if self.device_info.is_nvr else None,
+                **self._nvr_link(camera_info.serial_no),
             )
+
+    def _nvr_link(self, camera_serial_no: str) -> dict[str, Any]:
+        """Return the DeviceInfo fields linking a camera device to its NVR.
+
+        The deprecated `via_device` key must be absent, not None: the device registry
+        reports it whenever it is passed, whatever its value.
+        """
+        # A device cannot be its own via device; some NVRs report their own serial for a channel.
+        if not self.device_info.is_nvr or camera_serial_no == self.device_info.serial_no:
+            return {}
+        if SUPPORTS_VIA_DEVICE_ID:
+            return {"via_device_id": self.nvr_device_id} if self.nvr_device_id else {}
+        return {"via_device": (DOMAIN, self.device_info.serial_no)}
 
     def get_device_event_capabilities(
         self,
