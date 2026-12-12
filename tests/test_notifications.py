@@ -33,6 +33,7 @@ def mock_event_notification(file) -> MagicMock:
 
 
 @pytest.mark.parametrize("init_integration", ["DS-7608NXI-I2"], indirect=True)
+@pytest.mark.usefixtures("flush_auto_clear")
 async def test_nvr_intrusion_detection_alert(
     hass: HomeAssistant, init_integration: MockConfigEntry,
 ) -> None:
@@ -64,6 +65,7 @@ async def test_nvr_intrusion_detection_alert(
 
 
 @pytest.mark.parametrize("init_integration", ["DS-2CD2386G2-IU"], indirect=True)
+@pytest.mark.usefixtures("flush_auto_clear")
 async def test_ipc_intrusion_detection_alert(
     hass: HomeAssistant, init_integration: MockConfigEntry,
 ) -> None:
@@ -84,6 +86,7 @@ async def test_ipc_intrusion_detection_alert(
 
 
 @pytest.mark.parametrize("init_integration", ["DS-2TD1228-2-QA"], indirect=True)
+@pytest.mark.usefixtures("flush_auto_clear")
 async def test_ipc_motion_detection_on_thermometry_channel_alert(
     hass: HomeAssistant, init_integration: MockConfigEntry,
 ) -> None:
@@ -104,6 +107,7 @@ async def test_ipc_motion_detection_on_thermometry_channel_alert(
 
 
 @pytest.mark.parametrize("init_integration", ["DS-2CD2146G2-ISU"], indirect=True)
+@pytest.mark.usefixtures("flush_auto_clear")
 async def test_field_detection_alert(
     hass: HomeAssistant, init_integration: MockConfigEntry,
 ) -> None:
@@ -159,6 +163,7 @@ async def test_field_detection_alert(
     ],
     indirect=True,
 )
+@pytest.mark.usefixtures("flush_auto_clear")
 async def test_nvr_and_cam_notification_alert(
     hass: HomeAssistant,
     init_multi_device_integration: list[MockConfigEntry],

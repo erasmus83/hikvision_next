@@ -13,11 +13,20 @@ class AlertInfo:
     channel_id: int
     io_port_id: int
     event_id: str
-    event_state: str = "active" #added event_state to AlertInfo model
+    event_state: str = "active"
     device_serial_no: str = field(default=None)
     mac: str = ""
     region_id: int = 0
     detection_target: str = field(default=None)
+    region_ids: list[int] = field(default_factory=list)
+    detection_targets: list[str] = field(default_factory=list)
+    rule_id: int = 0
+    rule_ids: list[int] = field(default_factory=list)
+    target_id: int = 0
+    target_ids: list[int] = field(default_factory=list)
+    recognition: str = field(default=None)
+    recognitions: list[str] = field(default_factory=list)
+    cross_direction: str = field(default=None)
 @dataclass
 class MutexIssue:
     """Holds mutually exclusive event checking info."""
