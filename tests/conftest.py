@@ -1,12 +1,14 @@
 """Fixtures for testing."""
 
+from datetime import timedelta
 import json
 import pytest
 import respx
 import xmltodict
 from custom_components.hikvision_next.const import DOMAIN, CONF_SET_ALARM_SERVER, CONF_ALARM_SERVER_HOST, RTSP_PORT_FORCED
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, CONF_VERIFY_SSL
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 from custom_components.hikvision_next.isapi import ISAPIClient
 from homeassistant.core import HomeAssistant
 
@@ -35,6 +37,21 @@ TEST_CONFIG_OUTSIDE_NETWORK = {
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
     yield
+
+
+async def fire_auto_clear(hass: HomeAssistant) -> None:
+    """Move time past the event auto-clear delay and run pending timers."""
+    from custom_components.hikvision_next.notifications import EVENT_AUTO_CLEAR_SECONDS
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=EVENT_AUTO_CLEAR_SECONDS + 1))
+    await hass.async_block_till_done()
+
+
+@pytest.fixture
+async def flush_auto_clear(hass: HomeAssistant):
+    """Run pending event auto-clear timers at the end of a test."""
+    yield
+    await fire_auto_clear(hass)
 
 
 @pytest.fixture

@@ -14,12 +14,12 @@ from requests_toolbelt.multipart import MultipartDecoder
 
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.const import CONTENT_TYPE_TEXT_PLAIN, STATE_ON, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.entity_registry import async_get
 from homeassistant.util import slugify
 
-from .const import ALARM_SERVER_PATH, DOMAIN, HIKVISION_EVENT
+from .const import ALARM_SERVER_PATH, DOMAIN, HIKVISION_EVENT, SMART_RULE_EVENTS
 from .hikvision_device import HikvisionDevice
 from .isapi import AlertInfo, IPCamera, ISAPIClient
 from .isapi.const import EVENT_IO
@@ -43,10 +43,9 @@ SMART_REGION_EVENTS = {
     "regionexiting",
 }
 
-SMART_RULE_EVENTS = {"linedetection", "fielddetection"}
-
 DYNAMIC_ALERT_ATTRIBUTE_KEYS = {
     "event_state",
+    "detection_target",
     "region_id",
     "region_ids",
     "line_id",
@@ -183,6 +182,15 @@ class EventNotificationsView(HomeAssistantView):
         """Fix channel id for NVR/DVR alert."""
 
         if alert.channel_id > 32:
+            # On hybrid NVRs IP cameras get ids right after the analog inputs,
+            # so IP channel D<n> is reported as 32 + n and has id analog_inputs + n.
+            # camera.input_port is the port on the camera side (1 for most IP cameras),
+            # so it cannot be used to match the NVR digital channel number.
+            expected_id = self.device.capabilities.analog_cameras_inputs + (alert.channel_id - 32)
+            if any(isinstance(camera, IPCamera) and camera.id == expected_id for camera in self.device.cameras):
+                alert.channel_id = expected_id
+                return alert
+
             # channel id above 32 is an IP camera
             # On DVRs that support analog cameras 33 may not be
             # camera 1 but camera 5 for example
@@ -205,38 +213,43 @@ class EventNotificationsView(HomeAssistantView):
         device_id_param = f"_{alert.channel_id}" if alert.channel_id != 0 and alert.event_id != EVENT_IO else ""
         io_port_id_param = f"_{alert.io_port_id}" if alert.io_port_id != 0 else ""
         rule_id = self.get_alert_rule_id(alert)
-        rule_id_param = f"_{rule_id}" if rule_id and alert.event_id in SMART_RULE_EVENTS else ""
-        unique_id = f"binary_sensor.{slugify(serial_no)}{device_id_param}{io_port_id_param}_{alert.event_id}{rule_id_param}"
+        unique_id = f"binary_sensor.{slugify(serial_no)}{device_id_param}{io_port_id_param}_{alert.event_id}"
+        # The per-camera sensor always fires; a smart event also fires its line/region sensor
+        unique_ids = [unique_id]
+        if rule_id and alert.event_id in SMART_RULE_EVENTS:
+            unique_ids.append(f"{unique_id}_{rule_id}")
 
-        _LOGGER.debug("UNIQUE_ID: %s", unique_id)
+        _LOGGER.debug("UNIQUE_IDS: %s", unique_ids)
 
         entity_registry = async_get(self.hass)
-        entity_id = entity_registry.async_get_entity_id(Platform.BINARY_SENSOR, DOMAIN, unique_id)
-        if not entity_id and rule_id and alert.event_id in SMART_RULE_EVENTS:
-            fallback_unique_id = f"binary_sensor.{slugify(serial_no)}{device_id_param}{io_port_id_param}_{alert.event_id}"
-            entity_id = entity_registry.async_get_entity_id(Platform.BINARY_SENSOR, DOMAIN, fallback_unique_id)
+        new_state = STATE_ON if alert.event_state == "active" else "off"
+        alert_attributes = self.get_alert_attributes(alert)
+        updated = False
 
-        if entity_id:
-            entity = self.hass.states.get(entity_id)
-            if entity:
-                attributes = dict(entity.attributes)
-                for key in DYNAMIC_ALERT_ATTRIBUTE_KEYS:
-                    attributes.pop(key, None)
-                attributes.update(self.get_alert_attributes(alert))
+        for uid in unique_ids:
+            entity_id = entity_registry.async_get_entity_id(Platform.BINARY_SENSOR, DOMAIN, uid)
+            if not entity_id or not (entity := self.hass.states.get(entity_id)):
+                continue
 
-                new_state = STATE_ON if alert.event_state == "active" else "off"
-                self.hass.states.async_set(entity_id, new_state, attributes)
+            attributes = dict(entity.attributes)
+            for key in DYNAMIC_ALERT_ATTRIBUTE_KEYS:
+                attributes.pop(key, None)
+            attributes.update(alert_attributes)
 
-                if alert.event_state == "active":
-                    self.schedule_auto_clear(entity_id, attributes)
-                else:
-                    self.cancel_auto_clear(entity_id)
-            
-                # Only fire event when motion starts (active), not when it ends
-                if alert.event_state == "active":
-                    self.fire_hass_event(alert)
+            self.hass.states.async_set(entity_id, new_state, attributes)
+            if alert.event_state == "active":
+                self.schedule_auto_clear(entity_id, attributes)
+            else:
+                self.cancel_auto_clear(entity_id)
+            updated = True
+
+        if not updated:
+            _LOGGER.debug("Entity not found for alert event_id=%s rule_id=%s", alert.event_id, rule_id)
             return
-        _LOGGER.debug("Entity not found for alert event_id=%s rule_id=%s", alert.event_id, rule_id)
+
+        # Only fire event when motion starts (active), not when it ends
+        if alert.event_state == "active":
+            self.fire_hass_event(alert)
 
     def get_alert_rule_id(self, alert: AlertInfo) -> int:
         """Resolve rule id for smart events from best available payload field."""
@@ -260,6 +273,7 @@ class EventNotificationsView(HomeAssistantView):
         self.cancel_auto_clear(entity_id)
         _LOGGER.debug("Scheduling auto-clear for %s in %ss", entity_id, EVENT_AUTO_CLEAR_SECONDS)
 
+        @callback
         def clear_state(_now):
             self._pending_auto_clear.pop(entity_id, None)
             current = self.hass.states.get(entity_id)

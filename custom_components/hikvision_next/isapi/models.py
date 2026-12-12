@@ -38,7 +38,6 @@ class EventInfo:
     id: str
     channel_id: int
     io_port_id: int
-    rule_id: int = 0
     unique_id: str = None
     url: str = None  # URL to fetch the event status (enabled/disabled)
     is_proxy: bool = False  # True if the event comes from device connected via NVR

@@ -9,13 +9,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import HikvisionConfigEntry
-from .const import EVENTS
+from .const import EVENTS, SMART_RULE_EVENTS
 from .hikvision_device import HikvisionDevice
 from .isapi import EventInfo
 from .isapi.const import EVENT_IO
 
 _LOGGER = logging.getLogger(__name__)
-SMART_RULE_EVENTS = {"linedetection", "fielddetection"}
 
 
 async def async_setup_entry(
@@ -32,28 +31,24 @@ async def async_setup_entry(
     # Video Events
     for camera in device.cameras:
         for event in camera.events_info:
-            if event.id in SMART_RULE_EVENTS:
-                try:
-                    rule_details = await device.get_smart_event_rule_details(event)
-                except Exception as ex:  # pylint: disable=broad-except
-                    device.handle_exception(ex, f"Cannot fetch smart rules for {event.id} channel {camera.id}")
-                    rule_details = {}
+            # Always keep the per-camera sensor: it fires for any line/region, including
+            # alerts that carry no region id and rules added after setup.
+            entities.append(EventBinarySensor(device, camera.id, event))
 
-                if rule_details:
-                    for rule_id, rule_direction in rule_details.items():
-                        entities.append(
-                            EventBinarySensor(
-                                device,
-                                camera.id,
-                                event,
-                                rule_id=rule_id,
-                                rule_direction=rule_direction,
-                            )
-                        )
-                else:
-                    _LOGGER.debug("No configured rules found for %s on channel %s", event.id, camera.id)
-            else:
-                entities.append(EventBinarySensor(device, camera.id, event))
+            if event.id not in SMART_RULE_EVENTS:
+                continue
+            try:
+                rule_details = await device.get_smart_event_rule_details(event)
+            except Exception as ex:  # pylint: disable=broad-except
+                device.handle_exception(ex, f"Cannot fetch smart rules for {event.id} channel {camera.id}")
+                continue
+
+            if not rule_details:
+                _LOGGER.debug("No configured rules found for %s on channel %s", event.id, camera.id)
+            for rule_id, rule_direction in rule_details.items():
+                entities.append(
+                    EventBinarySensor(device, camera.id, event, rule_id=rule_id, rule_direction=rule_direction)
+                )
 
     # General Events
     for event in device.events_info:

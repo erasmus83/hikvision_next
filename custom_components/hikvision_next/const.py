@@ -26,6 +26,9 @@ ACTION_PTZ_STOP = "ptz_stop"
 
 HIKVISION_EVENT = f"{DOMAIN}_event"
 
+# Smart events whose individual lines/regions get their own binary sensor
+SMART_RULE_EVENTS: Final = frozenset({"linedetection", "fielddetection"})
+
 EVENTS = {
     "motiondetection": {
         **ISAPI_EVENTS["motiondetection"],

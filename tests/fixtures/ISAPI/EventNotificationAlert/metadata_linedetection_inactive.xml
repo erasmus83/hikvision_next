@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic Metadata payload shaped after the fields parse_event_notification reads; not a device capture. -->
+<Metadata version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema">
+  <DevInfo>
+    <channel>2</channel>
+    <macAddress>11:22:33:44:55:66</macAddress>
+  </DevInfo>
+  <TargetDetection>
+    <TargetList>
+      <Target>
+        <targetID>7</targetID>
+        <ruleID>1</ruleID>
+        <recognition>human</recognition>
+        <PropertyList>
+          <Property>
+            <description>eventType</description>
+            <value>linedetection</value>
+          </Property>
+          <Property>
+            <description>triggerEvent</description>
+            <value>false</value>
+          </Property>
+        </PropertyList>
+      </Target>
+    </TargetList>
+  </TargetDetection>
+</Metadata>

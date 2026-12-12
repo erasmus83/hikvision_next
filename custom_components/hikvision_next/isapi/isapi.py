@@ -531,10 +531,6 @@ class ISAPIClient:
                 rule_details[rule_id] = None
         return rule_details
 
-    async def get_smart_event_rule_ids(self, event: EventInfo) -> list[int]:
-        """Get configured rule IDs for smart line/field events."""
-        return list((await self.get_smart_event_rule_details(event)).keys())
-
     async def get_event_switch_mutex(self, event: EventInfo, channel_id: int) -> list[MutexIssue]:
         """Get if event is mutually exclusive with enabled events."""
         mutex_issues = []

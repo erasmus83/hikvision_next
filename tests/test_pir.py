@@ -38,6 +38,7 @@ async def test_pir_entities(
 
 
 @pytest.mark.parametrize("init_integration", ["DS-2CD2443G0-IW"], indirect=True)
+@pytest.mark.usefixtures("flush_auto_clear")
 async def test_pir_alert(
     hass: HomeAssistant, init_integration: MockConfigEntry,
 ) -> None:
