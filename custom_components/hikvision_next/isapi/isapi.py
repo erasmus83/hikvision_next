@@ -482,6 +482,59 @@ class ISAPIClient:
         node = self._get_event_state_node(event)
         return str_to_bool(state[node].get("enabled", "false")) if state.get(node) else False
 
+    async def get_smart_event_rule_details(self, event: EventInfo) -> dict[int, str | None]:
+        """Get configured smart rule IDs and optional direction details."""
+        if event.id not in {"linedetection", "fielddetection"} or not event.url:
+            return {}
+
+        data = await self.request(GET, event.url)
+
+        if event.id == "linedetection":
+            line_items = deep_get(data, "LineDetection.LineItemList.LineItem", [])
+            if isinstance(line_items, dict):
+                line_items = [line_items]
+            elif not isinstance(line_items, list):
+                line_items = []
+
+            rule_details: dict[int, str | None] = {}
+            for line_item in line_items:
+                if not isinstance(line_item, dict):
+                    continue
+                if not str_to_bool(line_item.get("enabled", "false")):
+                    continue
+                try:
+                    rule_id = int(line_item.get("id", 0))
+                except (TypeError, ValueError):
+                    rule_id = 0
+                if rule_id and rule_id not in rule_details:
+                    direction = line_item.get("directionSensitivity")
+                    rule_details[rule_id] = direction.lower() if isinstance(direction, str) else None
+            return rule_details
+
+        field_regions = deep_get(data, "FieldDetection.FieldDetectionRegionList.FieldDetectionRegion", [])
+        if isinstance(field_regions, dict):
+            field_regions = [field_regions]
+        elif not isinstance(field_regions, list):
+            field_regions = []
+
+        rule_details: dict[int, str | None] = {}
+        for field_region in field_regions:
+            if not isinstance(field_region, dict):
+                continue
+            if not field_region.get("RegionCoordinatesList"):
+                continue
+            try:
+                rule_id = int(field_region.get("id", 0))
+            except (TypeError, ValueError):
+                rule_id = 0
+            if rule_id and rule_id not in rule_details:
+                rule_details[rule_id] = None
+        return rule_details
+
+    async def get_smart_event_rule_ids(self, event: EventInfo) -> list[int]:
+        """Get configured rule IDs for smart line/field events."""
+        return list((await self.get_smart_event_rule_details(event)).keys())
+
     async def get_event_switch_mutex(self, event: EventInfo, channel_id: int) -> list[MutexIssue]:
         """Get if event is mutually exclusive with enabled events."""
         mutex_issues = []
@@ -710,42 +763,180 @@ class ISAPIClient:
         xml = xml.replace("&", "&amp;")
 
         data = xmltodict.parse(xml)
-        alert = data["EventNotificationAlert"]
 
-        event_id = alert.get("eventType")
-        if not event_id or event_id == "duration":
+        if "EventNotificationAlert" in data:
+            alert = data["EventNotificationAlert"]
+
+            event_id = alert.get("eventType")
+            if not event_id or event_id == "duration":
+                # <EventNotificationAlert version="2.0"
+                event_id = alert["DurationList"]["Duration"]["relationEvent"]
+            event_id = event_id.lower()
+
+            # handle alternate event type
+            if EVENTS_ALTERNATE_ID.get(event_id):
+                event_id = EVENTS_ALTERNATE_ID[event_id]
+
+            channel_id = int(alert.get("channelID", alert.get("dynChannelID", 0)))
+            io_port_id = int(alert.get("inputIOPortID", 0))
+            # <EventNotificationAlert version="1.0"
+            device_serial = deep_get(alert, "Extensions.serialNumber.#text")
             # <EventNotificationAlert version="2.0"
-            event_id = alert["DurationList"]["Duration"]["relationEvent"]
-        event_id = event_id.lower()
+            mac = alert.get("macAddress")
 
-        # handle alternate event type
-        if EVENTS_ALTERNATE_ID.get(event_id):
-            event_id = EVENTS_ALTERNATE_ID[event_id]
+            detection_entries = deep_get(alert, "DetectionRegionList.DetectionRegionEntry", [])
+            if isinstance(detection_entries, dict):
+                detection_entries = [detection_entries]
+            elif not isinstance(detection_entries, list):
+                detection_entries = []
 
-        channel_id = int(alert.get("channelID", alert.get("dynChannelID", 0)))
-        io_port_id = int(alert.get("inputIOPortID", 0))
-        # <EventNotificationAlert version="1.0"
-        device_serial = deep_get(alert, "Extensions.serialNumber.#text")
-        # <EventNotificationAlert version="2.0"
-        mac = alert.get("macAddress")
+            region_ids: list[int] = []
+            detection_targets: list[str] = []
 
-        detection_target = deep_get(alert, "DetectionRegionList.DetectionRegionEntry.detectionTarget")
-        region_id = int(deep_get(alert, "DetectionRegionList.DetectionRegionEntry.regionID", 0))
-        event_state = alert.get("eventState", "active")
+            for entry in detection_entries:
+                if not isinstance(entry, dict):
+                    continue
 
-        if not EVENTS[event_id]:
-            raise ValueError(f"Unsupported event {event_id}")
+                region_value = entry.get("regionID", 0)
+                try:
+                    region_id = int(region_value)
+                except (TypeError, ValueError):
+                    region_id = 0
 
-        return AlertInfo(
-            channel_id,
-            io_port_id,
-            event_id,
-            event_state,
-            device_serial,
-            mac,
-            region_id,
-            detection_target,
-        )
+                if region_id and region_id not in region_ids:
+                    region_ids.append(region_id)
+
+                target_value = entry.get("detectionTarget")
+                if isinstance(target_value, str):
+                    for target in target_value.split(","):
+                        normalized_target = target.strip().lower()
+                        if normalized_target and normalized_target not in detection_targets:
+                            detection_targets.append(normalized_target)
+
+            detection_target = detection_targets[0] if detection_targets else None
+            region_id = region_ids[0] if region_ids else 0
+            event_state = alert.get("eventState", "active")
+
+            if not EVENTS.get(event_id):
+                raise ValueError(f"Unsupported event {event_id}")
+
+            return AlertInfo(
+                channel_id=channel_id,
+                io_port_id=io_port_id,
+                event_id=event_id,
+                event_state=event_state,
+                device_serial_no=device_serial,
+                mac=mac,
+                region_id=region_id,
+                detection_target=detection_target,
+                region_ids=region_ids,
+                detection_targets=detection_targets,
+            )
+
+        if "Metadata" in data:
+            metadata = data["Metadata"]
+            dev_info = metadata.get("DevInfo", {})
+
+            channel_id = int(dev_info.get("channel", 0))
+            mac = dev_info.get("macAddress", "")
+
+            targets = deep_get(metadata, "TargetDetection.TargetList.Target", [])
+            if isinstance(targets, dict):
+                targets = [targets]
+            elif not isinstance(targets, list):
+                targets = []
+
+            event_ids: list[str] = []
+            rule_ids: list[int] = []
+            target_ids: list[int] = []
+            recognitions: list[str] = []
+            cross_direction: str | None = None
+
+            saw_trigger_event = False
+            has_trigger_event = False
+
+            for target in targets:
+                if not isinstance(target, dict):
+                    continue
+
+                try:
+                    rule_id = int(target.get("ruleID", 0))
+                except (TypeError, ValueError):
+                    rule_id = 0
+                if rule_id and rule_id not in rule_ids:
+                    rule_ids.append(rule_id)
+
+                try:
+                    target_id = int(target.get("targetID", 0))
+                except (TypeError, ValueError):
+                    target_id = 0
+                if target_id and target_id not in target_ids:
+                    target_ids.append(target_id)
+
+                recognition = target.get("recognition")
+                if isinstance(recognition, str):
+                    normalized_recognition = recognition.strip().lower()
+                    if normalized_recognition and normalized_recognition not in recognitions:
+                        recognitions.append(normalized_recognition)
+
+                properties = deep_get(target, "PropertyList.Property", [])
+                if isinstance(properties, dict):
+                    properties = [properties]
+                elif not isinstance(properties, list):
+                    properties = []
+
+                property_map = {}
+                for property_item in properties:
+                    if not isinstance(property_item, dict):
+                        continue
+                    description = str(property_item.get("description", "")).strip().lower()
+                    if not description:
+                        continue
+                    property_map[description] = str(property_item.get("value", "")).strip()
+
+                metadata_event_id = property_map.get("eventtype", "").lower()
+                if EVENTS_ALTERNATE_ID.get(metadata_event_id):
+                    metadata_event_id = EVENTS_ALTERNATE_ID[metadata_event_id]
+                if metadata_event_id in EVENTS and metadata_event_id not in event_ids:
+                    event_ids.append(metadata_event_id)
+
+                trigger_event = property_map.get("triggerevent")
+                if trigger_event:
+                    saw_trigger_event = True
+                    has_trigger_event = has_trigger_event or str_to_bool(trigger_event)
+
+                if not cross_direction:
+                    cross_direction_value = property_map.get("crossdirection")
+                    if cross_direction_value:
+                        cross_direction = cross_direction_value.strip().lower()
+
+            if not event_ids:
+                raise ValueError("Unsupported metadata event")
+
+            event_id = event_ids[0]
+            event_state = "active" if not saw_trigger_event or has_trigger_event else "inactive"
+
+            detection_targets = recognitions.copy()
+            detection_target = detection_targets[0] if detection_targets else None
+
+            return AlertInfo(
+                channel_id=channel_id,
+                io_port_id=0,
+                event_id=event_id,
+                event_state=event_state,
+                mac=mac,
+                detection_target=detection_target,
+                detection_targets=detection_targets,
+                rule_id=rule_ids[0] if rule_ids else 0,
+                rule_ids=rule_ids,
+                target_id=target_ids[0] if target_ids else 0,
+                target_ids=target_ids,
+                recognition=detection_target,
+                recognitions=recognitions,
+                cross_direction=cross_direction,
+            )
+
+        raise ValueError("Unsupported notification payload")
 
     async def get_camera_image(
         self,
